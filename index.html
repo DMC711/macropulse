@@ -269,7 +269,7 @@ function dlabel(s){
   return d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
 }
 var ncOf=function(b){return Math.max(0,b.c-b.fi-b.po)};
-var scale=function(b,q){return {k:b.k*q,c:b.c*q,fi:b.fi*q,po:b.po*q,p:b.p*q,f:b.f*q}};
+var scale=function(b,q){b=b||{};return {k:num(b.k)*q,c:num(b.c)*q,fi:num(b.fi)*q,po:num(b.po)*q,p:num(b.p)*q,f:num(b.f)*q}};
 function sum(list){
   var t={k:0,c:0,fi:0,po:0,p:0,f:0,nc:0};
   list.forEach(function(b){t.k+=b.k;t.c+=b.c;t.fi+=b.fi;t.po+=b.po;t.p+=b.p;t.f+=b.f;t.nc+=ncOf(b)});
@@ -279,19 +279,51 @@ function sum(list){
 /* ---------- data ---------- */
 var KEY='macropulse.v1';
 var MEALS=[{id:'breakfast',name:'Breakfast',ico:'🍳'},{id:'lunch',name:'Lunch',ico:'🥗'},{id:'dinner',name:'Dinner',ico:'🍽️'},{id:'snacks',name:'Snacks',ico:'🥜'}];
-function defaults(){return {v:1,goals:{k:1700,nc:30,p:175,f:95,fi:28,w:3000},bottle:750,units:'lb',fastGoal:16,goalW:null,goalDate:null,goalStartW:null,trendDays:28,metrics:[],vit:{},fast:null,fasts:[],log:{},water:{},custom:[],fav:[],recent:[],recipes:[],seeded:false}}
-var memOnly=false;
+function defaults(){return {v:1,settingsVersion:2,goals:{k:null,nc:null,p:null,f:null,fi:null,w:null},showTargets:false,fastEnabled:false,fastGoal:null,showWeightGoal:false,showProjection:false,bottle:750,units:'lb',goalW:null,goalDate:null,goalStartW:null,trendDays:28,metrics:[],vit:{},fast:null,fasts:[],log:{},water:{},custom:[],fav:[],recent:[],recipes:[],seeded:false,completeDays:{},weeklyNotes:{}}}
+var memOnly=false,storageProblem=false,RECOVERY=KEY+'.recovery';
+function recordMap(x){return x!==null&&typeof x==='object'&&!Array.isArray(x)}
+function finitePositive(x){return typeof x==='number'&&isFinite(x)&&x>0}
+function validDateKey(x){return typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&dstr(parseD(x))===x}
+function validBackup(d){
+  if(!recordMap(d)||!recordMap(d.log)||!recordMap(d.goals)||(d.v!=null&&d.v!==1))return false;
+  var arrays=['metrics','fasts','custom','fav','recent','recipes'],maps=['vit','water','completeDays','weeklyNotes'];
+  if(arrays.some(function(k){return d[k]!=null&&!Array.isArray(d[k])})||maps.some(function(k){return d[k]!=null&&!recordMap(d[k])}))return false;
+  if(!Object.keys(d.log).every(function(k){return validDateKey(k)&&Array.isArray(d.log[k])&&d.log[k].every(function(e){return recordMap(e)&&typeof e.id==='string'&&typeof e.name==='string'&&finitePositive(e.qty)&&recordMap(e.b)})}))return false;
+  if(d.vit&&!Object.keys(d.vit).every(function(k){var v=d.vit[k];return validDateKey(k)&&recordMap(v)&&['k','g'].every(function(f){return v[f]==null||(Array.isArray(v[f])&&v[f].every(function(r){return recordMap(r)&&typeof r.v==='number'&&isFinite(r.v)}))})&&(v.w==null||finitePositive(v.w))&&(v.m==null||(recordMap(v.m)&&Object.keys(v.m).every(function(id){return Array.isArray(v.m[id])&&v.m[id].every(function(r){return recordMap(r)&&typeof r.v==='number'&&isFinite(r.v)})}))) }))return false;
+  if(d.water&&!Object.keys(d.water).every(function(k){return validDateKey(k)&&Array.isArray(d.water[k])&&d.water[k].every(finitePositive)}))return false;
+  if(d.fasts&&!d.fasts.every(function(f){return recordMap(f)&&finitePositive(f.start)&&finitePositive(f.end)&&f.end>=f.start}))return false;
+  if(d.fast!=null&&(!recordMap(d.fast)||!finitePositive(d.fast.start)))return false;
+  if(d.custom&&!d.custom.every(function(f){return recordMap(f)&&typeof f.id==='string'&&typeof f.name==='string'&&recordMap(f.b)}))return false;
+  if(d.recipes&&!d.recipes.every(function(r){return recordMap(r)&&typeof r.id==='string'&&typeof r.name==='string'&&Array.isArray(r.ing)&&r.ing.every(function(i){return recordMap(i)&&recordMap(i.pg)&&typeof i.g==='number'&&isFinite(i.g)})}))return false;
+  if(d.metrics&&!d.metrics.every(function(m){return recordMap(m)&&typeof m.id==='string'&&typeof m.name==='string'}))return false;
+  return true;
+}
+function upgraded(d){
+  var base=defaults(),n=Object.assign(base,d);n.goals=Object.assign(defaults().goals,d.goals||{});
+  ['metrics','fasts','custom','fav','recent','recipes'].forEach(function(k){if(!Array.isArray(n[k]))n[k]=[]});
+  ['vit','water','completeDays','weeklyNotes'].forEach(function(k){if(!recordMap(n[k]))n[k]={}});
+  if(d.settingsVersion!==2){n.showTargets=false;n.fastEnabled=false;n.showWeightGoal=false;n.showProjection=false;}
+  n.settingsVersion=2;n.seeded=true;
+  return n;
+}
+function localRecovery(raw){
+  if(!raw)return true;
+  try{localStorage.setItem(RECOVERY,raw);return true}catch(e){return false}
+}
 function load(){
-  var d=defaults();
-  try{
-    var s=JSON.parse(localStorage.getItem(KEY));
-    if(s&&typeof s==='object'){for(var k in s){if(k!=='goals')d[k]=s[k]} d.goals=Object.assign(d.goals,s.goals||{})}
-  }catch(e){}
-  return d;
+  var d=defaults(),raw;
+  try{raw=localStorage.getItem(KEY);if(!raw)return d;
+    var old=JSON.parse(raw);if(!validBackup(old))throw Error('Invalid stored data');
+    if(old.settingsVersion!==2&&!localStorage.getItem(RECOVERY))localRecovery(raw);
+    return upgraded(old);
+  }catch(e){storageProblem=true;d.seeded=true;return d}
 }
 var S=load();
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){if(!memOnly){memOnly=true;toast('Storage is blocked - data will not persist')}}}
-
+function save(){
+  if(storageProblem){toast('Stored data needs recovery. Export or restore it in Settings.');return false}
+  try{localStorage.setItem(KEY,JSON.stringify(S));return true}catch(e){if(!memOnly){memOnly=true;toast('Storage is blocked - data will not persist')}return false}
+}
+function target(key){return S.showTargets&&finitePositive(S.goals[key])?S.goals[key]:null}
 // name, source, serving label, grams, kcal, carbs, fiber, sugar alcohols, protein, fat, icon
 var RAW=[
 ['Wild Atlantic Salmon (raw)','Fresh fish','200 g',200,280,0,0,0,40,13,'🐟'],
@@ -543,28 +575,64 @@ function macroLine(b){return fmt(ncOf(b))+'g NC • '+fmt(b.p)+'g P • '+fmt(b.
 
 /* ---------- LOG ---------- */
 function ring(eaten,goal){
-  var R=54,C=2*Math.PI*R,pct=Math.min(1,goal>0?eaten/goal:0),left=goal-eaten;
-  return '<div class="ringwrap"><svg viewBox="0 0 130 130" class="ring"><defs><linearGradient id="rg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2ee6b6"/><stop offset=".6" stop-color="#7be37b"/><stop offset="1" stop-color="#fbae3c"/></linearGradient></defs><circle cx="65" cy="65" r="'+R+'" fill="none" stroke="#1b2634" stroke-width="11"/><circle cx="65" cy="65" r="'+R+'" fill="none" stroke="'+(left<0?'#ff6b6b':'url(#rg)')+'" stroke-width="11" stroke-linecap="round" stroke-dasharray="'+(C*pct)+' '+C+'" transform="rotate(-90 65 65)"/></svg><div class="ring-c"><b>'+r0(Math.abs(left))+'</b><span>KCAL '+(left<0?'OVER':'LEFT')+'</span><small>'+r0(eaten)+' / '+r0(goal)+'</small></div></div>';
+  var R=54,C=2*Math.PI*R,pct=goal>0?Math.min(1,eaten/goal):0;
+  return '<div class="ringwrap"><svg viewBox="0 0 130 130" class="ring"><circle cx="65" cy="65" r="'+R+'" fill="none" stroke="#1b2634" stroke-width="11"/>'+(goal>0?'<circle cx="65" cy="65" r="'+R+'" fill="none" stroke="#38bdf8" stroke-width="11" stroke-linecap="round" stroke-dasharray="'+(C*pct)+' '+C+'" transform="rotate(-90 65 65)"/>':'')+'</svg><div class="ring-c"><b>'+r0(eaten)+'</b><span>KCAL LOGGED</span>'+(goal>0?'<small>Reference '+r0(goal)+'</small>':'')+'</div></div>';
 }
 function bar(label,color,val,goal){
-  var left=goal-val,pct=goal>0?Math.min(100,val/goal*100):0,over=left<0;
-  return '<div class="bar"><div class="bt"><span class="l"><i class="dot" style="background:'+color+'"></i>'+label+'</span><span>'+fmt(val)+'g / '+fmt(goal)+'g <span class="left'+(over?' over':'')+'">'+(over?fmt(-left)+'g over':fmt(left)+'g left')+'</span></span></div><div class="track"><div class="fill" style="width:'+pct+'%;background:'+(over?'var(--red)':color)+'"></div></div></div>';
+  var pct=goal>0?Math.min(100,val/goal*100):0;
+  return '<div class="bar"><div class="bt"><span class="l"><i class="dot" style="background:'+color+'"></i>'+label+'</span><span>'+fmt(val)+'g'+(goal>0?' / '+fmt(goal)+'g':'')+'</span></div>'+(goal>0?'<div class="track"><div class="fill" style="width:'+pct+'%;background:'+color+'"></div></div>':'')+'</div>';
+}
+function foodFlags(e){
+  var b=e.b||{},f=[],q=Number(e.qty),srv=String(e.srv||'');
+  if(['k','c','fi','po','p','f'].some(function(k){return b[k]==null||typeof b[k]!=='number'||!isFinite(b[k])||b[k]<0}))f.push('Missing or invalid nutrient value');
+  if(num(b.k)>20&&num(b.c)===0&&num(b.p)===0&&num(b.f)===0)f.push('Calories entered without macros');
+  if(num(b.k)>20&&num(b.p)===0&&num(b.f)===0&&num(b.c)>0&&num(b.k)>num(b.c)*4+15)f.push('Check whether protein or fat is missing');
+  if(num(b.fi)+num(b.po)>num(b.c)+0.01)f.push('Fiber and sugar alcohols exceed carbs');
+  else if(num(b.fi)>=35&&num(b.c)>0&&num(b.fi)/num(b.c)>0.65)f.push('Unusually high fiber; verify label');
+  if(num(b.c)*4+num(b.p)*4+num(b.f)*9>0&&Math.abs(num(b.k)-(num(b.p)*4+num(b.f)*9+Math.max(0,num(b.c)-num(b.fi)-num(b.po))*4+num(b.fi)*2))>Math.max(35,num(b.k)*0.5))f.push('Calories and macro values differ; check label');
+  var g=srv.match(/([0-9.]+)\s*g\b/i),oz=srv.match(/([0-9.]+)\s*oz\b/i);
+  var gram=g?Number(g[1]):oz?Number(oz[1])*28.35:0;
+  if(!finitePositive(q)||!srv)f.push('Check serving size');
+  else if((gram>0&&gram*q>1000)||(q>=10&&!gram&&!/cracker|piece|berry|nut|chip|slice|tablet/i.test(srv)))f.push('Large portion; verify quantity and units');
+  return f;
+}
+function weightFlags(d){
+  var v=S.vit[d]||{},f=[],prev=S.vit[addDays(d,-1)]||{},next=S.vit[addDays(d,1)]||{};
+  if(finitePositive(v.w)&&((finitePositive(prev.w)&&Math.abs(v.w-prev.w)>=5)||(finitePositive(next.w)&&Math.abs(v.w-next.w)>=5)))f.push('Large day-to-day weight change; verify the original reading');
+  (S.metrics||[]).forEach(function(m){if(!/metabolic age/i.test(m.name))return;var a=((v.m||{})[m.id]||[]).map(function(r){return r.v}).filter(Number.isFinite);if(a.length>1&&Math.max.apply(null,a)-Math.min.apply(null,a)>=10)f.push('Conflicting metabolic-age readings; verify original readings')});
+  return f;
+}
+function dataIssues(){
+  var a=[];
+  Object.keys(S.log).sort().reverse().forEach(function(d){dayEntries(d).forEach(function(e){var f=foodFlags(e);if(f.length)a.push({d:d,name:e.name,flags:f,tab:'log',id:e.id})})});
+  Object.keys(S.vit).sort().reverse().forEach(function(d){var f=weightFlags(d);if(f.length)a.push({d:d,name:'Health readings',flags:f,tab:'health'})});
+  return a;
+}
+function reviewHtml(){
+  var issues=dataIssues();
+  return '<div class="card"><div class="sec-head" style="margin:0"><div><div class="eyebrow">DATA QUALITY</div><b>'+issues.length+' record'+(issues.length===1?'':'s')+' to review</b></div><button class="btn sm" data-a="reviewdata">Review</button></div><div class="mut sm">Flags are suggestions to verify, not automatic corrections.</div></div>';
+}
+function openDataReview(){
+  var issues=dataIssues();
+  sheet('<div class="sh-h"><div class="eyebrow">DATA QUALITY REVIEW</div><button class="x" data-a="close">✕</button></div><div class="note">Check original labels or readings. No records have been changed.</div>'+(issues.length?issues.map(function(x){return '<button class="entry" data-a="reviewjump" data-d="'+esc(x.d)+'" data-tab="'+x.tab+'" data-id="'+esc(x.id||'')+'"><div><b>'+esc(x.name)+'</b><div class="mut sm">'+esc(x.d)+'</div><div class="warn sm">'+esc(x.flags.join(' · '))+'</div></div></button>'}).join(''):'<div class="empty">No records currently flagged.</div>'));
 }
 function renderLog(){
-  var d=ui.date,t=dayTotals(d),g=S.goals,w=waterTotal(d),wp=g.w>0?Math.min(100,w/g.w*100):0;
+  var d=ui.date,t=dayTotals(d),g={k:target('k'),nc:target('nc'),p:target('p'),f:target('f'),fi:target('fi'),w:target('w')},w=waterTotal(d);
   var h='<div class="datenav"><button class="iconbtn" data-a="prevday" aria-label="Previous day"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e8eef5" stroke-width="2.4" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button><button class="dl" data-a="todaybtn">'+esc(dlabel(d))+'</button><button class="iconbtn" data-a="nextday" aria-label="Next day"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e8eef5" stroke-width="2.4" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg></button></div>';
-  h+='<div class="card"><div class="sumrow">'+ring(t.k,g.k)+'<div class="bars">'+bar('Net Carbs','#2ee6b6',t.nc,g.nc)+bar('Protein','#38bdf8',t.p,g.p)+bar('Fat','#fbae3c',t.f,g.f)+'</div></div><div class="fiber"><span class="mut">• DIETARY FIBER</span><b>'+fmt(t.fi)+'g / '+fmt(g.fi)+'g goal</b></div>'+streakHtml()+'</div>';
-  h+='<div class="card" id="fast-compact">'+fastCompactHtml()+'</div>';
-  h+='<div class="card water"><div class="wt"><div><b class="big">'+w.toLocaleString()+'</b> <span class="mut">/ '+g.w.toLocaleString()+' ml</span><br><small>'+r0(wp)+'% OF DAILY TARGET</small></div><button class="btn blue sm" data-a="watercustom">+ Log Water</button></div><div class="track" style="margin-top:12px"><div class="fill" style="width:'+wp+'%;background:var(--blue)"></div></div><div class="chiprow"><button class="pill w" data-a="water" data-ml="250">+250 ml</button><button class="pill w" data-a="water" data-ml="500">+500 ml</button><button class="pill w" data-a="water" data-ml="237">+8 oz</button><button class="pill w" data-a="water" data-ml="'+S.bottle+'">Bottle ('+S.bottle+' ml)</button>'+((S.water[d]||[]).length?'<button class="pill" data-a="waterundo">Undo</button>':'')+'</div></div>';
+  h+='<div class="card"><div class="sumrow">'+ring(t.k,g.k)+'<div class="bars">'+bar('Net Carbs','#2ee6b6',t.nc,g.nc)+bar('Protein','#38bdf8',t.p,g.p)+bar('Fat','#fbae3c',t.f,g.f)+'</div></div><div class="fiber"><span class="mut">• DIETARY FIBER</span><b>'+fmt(t.fi)+'g'+(g.fi>0?' / '+fmt(g.fi)+'g':'')+' logged</b></div>'+streakHtml()+'</div>';
+  h+='<div class="card"><div class="sec-head" style="margin:0"><div><b>'+(S.completeDays[d]?'Day marked complete':'Food log may be incomplete')+'</b><div class="mut sm">Mark only after you have recorded the full day.</div></div><button class="btn sm" data-a="daycomplete">'+(S.completeDays[d]?'Undo':'Mark complete')+'</button></div></div>'+(S.fastEnabled||S.fast?'<div class="card" id="fast-compact">'+fastCompactHtml()+'</div>':'');
+  h+='<div class="card water"><div class="wt"><div><b class="big">'+w.toLocaleString()+'</b> <span class="mut">ml logged'+(g.w>0?' / '+g.w.toLocaleString()+' ml reference':'')+'</span></div><button class="btn blue sm" data-a="watercustom">+ Log Water</button></div><div class="chiprow"><button class="pill w" data-a="water" data-ml="250">+250 ml</button><button class="pill w" data-a="water" data-ml="500">+500 ml</button><button class="pill w" data-a="water" data-ml="237">+8 oz</button><button class="pill w" data-a="water" data-ml="'+S.bottle+'">Bottle ('+S.bottle+' ml)</button>'+((S.water[d]||[]).length?'<button class="pill" data-a="waterundo">Undo</button>':'')+'</div></div>';
+  if(storageProblem)h+='<div class="card warn">Stored data needs recovery. Open Settings before recording new data.</div>';
   MEALS.forEach(function(m){
     var es=dayEntries(d).filter(function(e){return e.meal===m.id}),mt=sum(es.map(entryTot));
     h+='<div class="card meal"><div class="mh"><div class="mn"><div class="mico">'+m.ico+'</div><div><b>'+m.name+'</b><small>'+(es.length?macroLine(mt):'Nothing logged')+'</small></div></div><div class="mk">'+r0(mt.k)+'<small>KCAL</small></div></div>';
     es.forEach(function(e){
       var s=entryTot(e);
-      h+='<button class="entry" data-a="editentry" data-id="'+e.id+'"><div><div class="en">'+esc(e.name)+'</div><div class="mut sm">'+fq(e.qty)+' × '+esc(e.srv)+'</div></div><div class="er"><b>'+r0(s.k)+' kcal</b><div class="mut sm">'+fmt(ncOf(s))+'g NC • '+fmt(s.p)+'g P • '+fmt(s.f)+'g F</div></div></button>';
+      h+='<button class="entry" data-a="editentry" data-id="'+e.id+'"><div><div class="en">'+esc(e.name)+'</div><div class="mut sm">'+fq(e.qty)+' × '+esc(e.srv)+'</div>'+(foodFlags(e).length?'<div class="warn sm">'+esc(foodFlags(e).join(' · '))+'</div>':'')+'</div><div class="er"><b>'+r0(s.k)+' kcal</b><div class="mut sm">'+fmt(ncOf(s))+'g NC • '+fmt(s.p)+'g P • '+fmt(s.f)+'g F</div></div></button>';
     });
     h+='<button class="addfood" data-a="addfood" data-meal="'+m.id+'">+ Add Food</button></div>';
   });
+  h+=reviewHtml();
   h+='<button class="fab" data-a="addfood" data-meal="'+ui.meal+'" aria-label="Add food">+</button>';
   return h;
 }
@@ -586,17 +654,20 @@ function openLogSheet(food,entry){
     '<div class="ls-kcal"><b id="ls-k"></b><span>CALORIES</span></div>'+
     '<div class="stepper"><button data-s="-1" aria-label="Less">−</button><input id="ls-q" inputmode="decimal" value="'+fq(qty)+'"><span id="ls-su">× serving</span><button data-s="1" aria-label="More">+</button></div>'+
     '<div class="qq" id="ls-qq">'+[0.5,1,1.5,2,3].map(function(v){return '<button class="pill" data-q="'+v+'">'+v+'×</button>'}).join('')+'</div>'+
-    '<div class="chips" id="ls-chips"></div><div class="mut sm" id="ls-g" style="margin-top:8px"></div>'+
+    '<div class="chips" id="ls-chips"></div><div class="mut sm" id="ls-g" style="margin-top:8px"></div><div class="warn sm" id="ls-review"></div>'+
+    (edit?'<details><summary class="mut sm">Review recorded nutrition per serving</summary><div class="note">Changes affect only this log entry.</div><div class="grid2">'+[['k','Calories'],['c','Total carbs (g)'],['fi','Fiber (g)'],['po','Sugar alcohols (g)'],['p','Protein (g)'],['f','Fat (g)']].map(function(x){return '<div class="field"><label>'+x[1]+'</label><input class="inp" data-entry-macro="'+x[0]+'" inputmode="decimal" value="'+esc(b[x[0]]==null?'':b[x[0]])+'"></div>'}).join('')+'</div></details>':'')+
     '<div class="btnrow">'+(edit?'<button class="btn danger" id="ls-del">Delete</button>':'')+'<button class="btn primary" id="ls-ok">'+(edit?'Update':'Log Food')+'</button></div>');
   var inp=$('#ls-q',el);
   function upd(){
     var q=num(inp.value);
-    $('#ls-k',el).textContent=r0(b.k*q);
+    $('#ls-k',el).textContent=r0(num(b.k)*q);
     $('#ls-chips',el).innerHTML=chips(b,q);
     $('#ls-g',el).textContent=cur.g?'≈ '+r0(cur.g*q)+' g total':'';
+    $('#ls-review',el).textContent=foodFlags({b:b,qty:q,srv:cur.srv}).join(' · ');
     $('#ls-ok',el).disabled=!(q>0);
   }
   inp.addEventListener('input',upd);
+  if(edit){b=Object.assign({},b);el.querySelectorAll('[data-entry-macro]').forEach(function(x){x.addEventListener('input',function(){var v=x.value.trim();b[x.dataset.entryMacro]=v===''?null:Number(v);upd()})})}
   el.addEventListener('click',function(ev){
     var t=ev.target;
     if(t.dataset.meal){meal=t.dataset.meal;[].forEach.call(el.querySelectorAll('[data-meal]'),function(x){x.classList.toggle('on',x.dataset.meal===meal)})}
@@ -606,7 +677,7 @@ function openLogSheet(food,entry){
   var us=$('#ls-u',el);
   if(us)us.addEventListener('change',function(){
     var o=opts[Number(us.value)],pg=scale(food.b,1/food.g);
-    cur={srv:o.grams?'1 g':o.srv,g:o.g,b:scale(pg,o.g),grams:!!o.grams};b=cur.b;
+    cur={srv:o.grams?'1 g':o.srv,g:o.g,b:scale(pg,o.g),grams:!!o.grams};Object.keys(cur.b).forEach(function(k){if(food.b[k]==null)cur.b[k]=null});b=cur.b;
     inp.value=cur.grams?'100':'1';
     $('#ls-su',el).textContent=cur.grams?'g':'× serving';
     $('#ls-qq',el).innerHTML=(cur.grams?[50,100,150,200,250]:[0.5,1,1.5,2,3]).map(function(v){return '<button class="pill" data-q="'+v+'">'+v+(cur.grams?' g':'×')+'</button>'}).join('');
@@ -614,17 +685,17 @@ function openLogSheet(food,entry){
   });
   $('#ls-ok',el).addEventListener('click',function(){
     var q=num(inp.value);if(!(q>0))return;
-    if(edit){var list=S.log[ui.date]||[];list.forEach(function(e){if(e.id===entry.id){e.qty=q;e.meal=meal}});toast('Updated')}
+    if(edit){if(Object.keys(b).some(function(k){return b[k]!=null&&(!Number.isFinite(b[k])||b[k]<0)})){toast('Check nutrient values');return}var list=S.log[ui.date]||[];list.forEach(function(e){if(e.id===entry.id){e.qty=q;e.meal=meal;e.b=b}});toast('Updated')}
     else{
       (S.log[ui.date]=S.log[ui.date]||[]).push({id:uid(),meal:meal,name:food.name,srv:cur.srv,qty:q,b:cur.b,ref:food.id,ts:Date.now()});
       S.recent=[food.id].concat(S.recent.filter(function(x){return x!==food.id})).slice(0,25);
       ui.meal=meal;toast('Logged to '+MEALS.filter(function(m){return m.id===meal})[0].name);
     }
-    save();closeSheet();render();
+    delete S.completeDays[ui.date];save();closeSheet();render();
   });
   if(edit)$('#ls-del',el).addEventListener('click',function(){
     S.log[ui.date]=(S.log[ui.date]||[]).filter(function(e){return e.id!==entry.id});
-    save();closeSheet();render();toast('Deleted');
+    delete S.completeDays[ui.date];save();closeSheet();render();toast('Deleted');
   });
   upd();
 }
@@ -699,8 +770,8 @@ function cfCalc(){
   return {net:net,formula:formula,ok:ok,k:k};
 }
 function cfStatusHtml(){
-  var c=cfCalc();
-  return '<div class="netres"><div><div class="mut sm">NET CARBS</div><b>'+fmt(c.net)+'g</b></div><div style="text-align:right"><div class="mut sm">Formula check: '+r0(c.formula)+' kcal</div><div class="'+(c.k>0?(c.ok?'ok':'warn'):'mut sm')+'">'+(c.k>0?(c.ok?'✓ Energy verified':'Energy differs from macros'):'Enter calories')+'</div></div></div>';
+  var c=cfCalc(),missing=['k','c','fi','po','p','f'].filter(function(k){return ui.cf[k]==null||String(ui.cf[k]).trim()===''}) ;
+  return (missing.length?'<div class="warn sm">Blank nutrient fields are unknown; check the label or enter zero if it is listed as zero.</div>':'')+'<div class="netres"><div><div class="mut sm">NET CARBS</div><b>'+fmt(c.net)+'g</b></div><div style="text-align:right"><div class="mut sm">Formula check: '+r0(c.formula)+' kcal</div><div class="'+(c.k>0?(c.ok?'ok':'warn'):'mut sm')+'">'+(c.k>0?(c.ok?'Estimate matches':'Energy differs from macros'):'Enter calories')+'</div></div></div>';
 }
 function field(id,label,ph,type){return '<div class="field"><label for="cf-'+id+'">'+label+'</label><input class="inp" id="cf-'+id+'" data-cf="'+id+'" '+(type==='text'?'type="text"':'type="text" inputmode="decimal"')+' placeholder="'+(ph||'')+'" value="'+esc(cfv(id))+'"></div>'}
 function renderCustom(){
@@ -720,10 +791,14 @@ function cfBuild(asRecipe){
   var name=String(ui.cf.name||'').trim();
   if(!name){toast('Enter a food name');return null}
   var c=num(ui.cf.c),fi=num(ui.cf.fi),po=num(ui.cf.po);
-  if(fi+po>c+0.01){toast('Fiber + sugar alcohols exceed total carbs');return null}
+  if(['k','c','fi','po','p','f'].some(function(key){var v=String(ui.cf[key]==null?'':ui.cf[key]).trim();return v!==''&&(!Number.isFinite(Number(v))||Number(v)<0)})){toast('Check nutrient values');return null}
+  if(String(ui.cf.c==null?'':ui.cf.c).trim()!==''&&fi+po>c+0.01){toast('Fiber + sugar alcohols exceed total carbs');return null}
   var k=num(ui.cf.k);
   if(!(k>0)){var cc=cfCalc();k=cc.formula}
+  var missingKeys=['k','c','fi','po','p','f'].filter(function(key){return ui.cf[key]==null||String(ui.cf[key]).trim()===''});
+  if(missingKeys.length&&!confirm('Some nutrient fields are unknown. Save with a data-quality flag?'))return null;
   var food={id:ui.cfEdit||uid(),bc:ui.cfBc||undefined,name:name,src:String(ui.cf.src||'').trim(),srv:String(ui.cf.srv||'').trim()||'1 serving',g:num(ui.cf.g)>0?num(ui.cf.g):100,b:{k:k,c:c,fi:fi,po:po,p:num(ui.cf.p),f:num(ui.cf.f)},img:ui.cf._img||undefined};
+  missingKeys.forEach(function(key){food.b[key]=null});
   if(asRecipe){food.id=uid();return food}
   var i=-1;S.custom.forEach(function(x,n){if(x.id===food.id)i=n});
   if(i>-1)S.custom[i]=food;else S.custom.push(food);
@@ -919,60 +994,32 @@ function lookupBarcode(code,mode){
 
 
 /* ---------- health: streak, fasting, weight, ketones, glucose, weekly ---------- */
-var MIN_KCAL=500;
 function monday(d){var x=parseD(d),dow=(x.getDay()+6)%7;x.setDate(x.getDate()-dow);return dstr(x)}
-function dayStatus(d){
-  var es=dayEntries(d);if(!es.length)return 'none';
-  var t=dayTotals(d);
-  if(t.nc>S.goals.nc+1e-9)return 'fail';
-  if(t.k<MIN_KCAL)return 'low';
-  return 'ok';
-}
+function dayStatus(d){return dayEntries(d).length?'logged':'none'}
 function streakInfo(){
-  var t=today(),st=dayStatus(t),cur=0,d=t,pending=false;
-  if(st==='ok'){cur=1;d=addDays(t,-1)}
-  else if(st==='fail'){d=null}
-  else{pending=true;d=addDays(t,-1)}
-  while(d){if(dayStatus(d)==='ok'){cur++;d=addDays(d,-1)}else break}
-  var keys=Object.keys(S.log).filter(function(k){return S.log[k]&&S.log[k].length}).sort(),best=0,run=0;
-  if(keys.length){
-    var x=keys[0];
-    while(x<=t){if(dayStatus(x)==='ok'){run++;if(run>best)best=run}else if(!(x===t&&dayStatus(x)==='low'))run=0;x=addDays(x,1)}
-  }
-  return {cur:cur,best:Math.max(best,cur),pending:pending&&st!=='fail'};
+  var t=today(),d=dayStatus(t)==='logged'?t:addDays(t,-1),cur=0;
+  while(dayStatus(d)==='logged'){cur++;d=addDays(d,-1)}
+  var keys=Object.keys(S.log).filter(function(k){return validDateKey(k)&&k<=t&&dayStatus(k)==='logged'}).sort(),run=0,best=0,prev=null;
+  keys.forEach(function(k){run=prev===addDays(k,-1)?run+1:1;best=Math.max(best,run);prev=k});
+  return {cur:cur,best:best,pending:dayStatus(t)!=='logged'};
 }
 function streakHtml(){
-  var s=streakInfo();
-  return '<div class="streak"><div class="fl"><svg viewBox="0 0 24 24"><path d="M12 2c1 3.5 5 5.5 5 10.5A5 5 0 0 1 7 13c0-1.6.7-2.8 1.6-3.8C9 11 10 11.5 10.8 11 10 8 10.5 4.5 12 2z"/></svg><div><b>'+s.cur+'-day</b> net-carb streak</div></div><div class="mut">'+(s.pending&&s.cur>0?'today pending · ':'')+'Best '+s.best+'</div></div>';
+  var st=streakInfo(),week=weekData(monday(today()));
+  return '<div class="streak"><div class="fl"><div><b>'+week.n+' of 7</b> days logged this week</div></div><div class="mut">'+st.cur+' day logging streak</div></div><div class="mut sm">Any food entry counts; a log may be incomplete.</div>';
 }
-
 /* fasting */
 function fmtDur(ms){var m=Math.max(0,Math.floor(ms/60000));return Math.floor(m/60)+'h '+pad(m%60)+'m'}
 function fmtTime(ts){return new Date(ts).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}
 function fmtDT(ts){var d=new Date(ts),t=dstr(d),lab=t===today()?'Today':t===addDays(today(),-1)?'Yesterday':d.toLocaleDateString(undefined,{weekday:'short'});return lab+' '+fmtTime(ts)}
 function fastCompactHtml(){
-  var goal=S.fastGoal*3600000;
-  if(S.fast){
-    var el=Date.now()-S.fast.start,pct=Math.min(100,el/goal*100),hit=el>=goal;
-    return '<div class="fastbar"><div class="ft"><div class="eyebrow">FASTING'+(hit?' · GOAL REACHED':'')+'</div><b>'+fmtDur(el)+'</b> <span class="mut sm">of '+fmt(S.fastGoal)+'h · since '+esc(fmtDT(S.fast.start))+'</span></div><button class="btn sm" data-a="fastend">End fast</button></div><div class="track" style="margin-top:10px"><div class="fill" style="width:'+pct+'%;background:'+(hit?'var(--teal)':'var(--blue)')+'"></div></div>';
-  }
   var last=S.fasts.length?S.fasts[S.fasts.length-1]:null;
-  return '<div class="fastbar"><div class="ft"><div class="eyebrow">FASTING</div><span class="mut sm">'+(last?'Last fast: '+fmtDur(last.end-last.start):'Not fasting')+'</span></div><button class="btn primary sm" data-a="faststart">Start fast</button></div>';
+  return '<div class="fastbar"><div class="ft"><div class="eyebrow">OPTIONAL FASTING LOG</div><span class="mut sm">'+(S.fast?'Elapsed '+fmtDur(Date.now()-S.fast.start):last?'Last record: '+fmtDur(last.end-last.start):'No active timer')+'</span></div>'+(S.fast?'<button class="btn sm" data-a="fastend">End timer</button>':S.fastEnabled?'<button class="btn sm" data-a="faststart">Record start</button>':'')+'</div>';
 }
 function fastFullHtml(){
-  var goalMs=S.fastGoal*3600000,h='';
-  if(S.fast){
-    var el=Date.now()-S.fast.start,R=54,C=2*Math.PI*R,pct=Math.min(1,el/goalMs),hit=el>=goalMs,left=goalMs-el;
-    h+='<div class="sumrow"><div class="ringwrap"><svg viewBox="0 0 130 130" class="ring"><circle cx="65" cy="65" r="'+R+'" fill="none" stroke="#1b2634" stroke-width="11"/><circle cx="65" cy="65" r="'+R+'" fill="none" stroke="'+(hit?'#2ee6b6':'#38bdf8')+'" stroke-width="11" stroke-linecap="round" stroke-dasharray="'+(C*pct)+' '+C+'" transform="rotate(-90 65 65)"/></svg><div class="ring-c"><b style="font-size:19px">'+fmtDur(el)+'</b><span>ELAPSED</span><small>goal '+fmt(S.fastGoal)+'h</small></div></div><div style="flex:1"><div class="mut sm">STARTED</div><b>'+esc(fmtDT(S.fast.start))+'</b><div class="mut sm" style="margin-top:8px">'+(hit?'GOAL REACHED':'GOAL IN')+'</div><b style="color:'+(hit?'var(--teal)':'var(--tx)')+'">'+(hit?'+'+fmtDur(-left):fmtDur(left))+'</b><div class="mut sm" style="margin-top:8px">GOAL ENDS</div><b>'+esc(fmtDT(S.fast.start+goalMs))+'</b></div></div>'+
-      '<div class="btnrow"><button class="btn" data-a="fastedit">Change start</button><button class="btn primary" data-a="fastend">End fast</button></div><button class="btn danger sm" style="width:100%;margin-top:10px" data-a="fastcancel">Discard this fast</button>';
-  }else{
-    h+='<div class="mut sm" style="margin-bottom:10px">Start the timer when you stop eating. If you forgot, set the actual start time.</div><div class="btnrow" style="margin-top:0"><button class="btn primary" data-a="fastnow">Start now</button><button class="btn" data-a="faststart">Set start time</button></div>';
-  }
-  var hist=S.fasts.slice(-7);
-  if(hist.length){
-    var mx=Math.max.apply(null,hist.map(function(f){return f.end-f.start}).concat([goalMs])),avg=hist.reduce(function(a,f){return a+f.end-f.start},0)/hist.length,hits=hist.filter(function(f){return f.end-f.start>=goalMs}).length;
-    h+='<div class="sep"></div><div class="eyebrow">LAST '+hist.length+' FASTS</div><div class="hist" style="margin-top:20px">'+hist.map(function(f){var d=f.end-f.start;return '<div class="'+(d>=goalMs?'hit':'')+'" style="height:'+Math.max(5,d/mx*100)+'%"><span>'+(d/3600000).toFixed(1)+'</span></div>'}).join('')+'</div><div class="mut sm" style="margin-top:8px">Average '+fmtDur(avg)+' · '+hits+' of '+hist.length+' reached '+fmt(S.fastGoal)+'h</div>';
-  }
+  var h=fastCompactHtml(),hist=S.fasts.slice(-7);
+  if(S.fast)h+='<div class="btnrow"><button class="btn" data-a="fastedit">Change start</button><button class="btn" data-a="fastcancel">Discard timer</button></div>';
+  if(hist.length)h+='<div class="sep"></div><div class="eyebrow">RECENT FASTING RECORDS</div><div class="wk"><table>'+hist.map(function(f){return '<tr><td>'+esc(fmtDT(f.end))+'</td><td>'+fmtDur(f.end-f.start)+'</td></tr>'}).join('')+'</table></div>';
+  if(S.fastEnabled&&finitePositive(S.fastGoal))h+='<div class="note">Saved personal reference: '+fmt(S.fastGoal)+' hours. The timer does not enforce or reward a duration.</div>';
   return h;
 }
 function tickFast(){
@@ -1114,74 +1161,40 @@ function regress(pts){
   return sxx>0?sxy/sxx:0;
 }
 function goalProj(){
-  var pts=weighIns(),r={pts:pts,hasGoal:!!(S.goalW&&S.goalDate),slope:null};
+  var pts=weighIns().filter(function(p){return finitePositive(p.w)&&p.d<=today()}),tx=dn(today());
+  var r={pts:pts,hasGoal:!!(S.showWeightGoal&&finitePositive(S.goalW)),slope:null,hasDate:false};
+  r.hasDate=r.hasGoal&&validDateKey(S.goalDate)&&dn(S.goalDate)>tx;
   if(!pts.length){r.none=true;return r}
-  r.ema=emaSeries(pts,0.15);
-  r.last=pts[pts.length-1];r.trend=r.ema[r.ema.length-1].t;
-  var win=pts.filter(function(p){return p.x>=r.last.x-S.trendDays+1});
-  r.n=win.length;r.span=win.length?win[win.length-1].x-win[0].x:0;
-  r.days=r.span+1;
-  if(win.length>=3&&r.span>=4)r.obs=regress(win); /* observed rate, shown for information only */
-  /* project only once there are 14+ days and 6+ weigh-ins, and never faster than 1% of body weight per week */
-  if(win.length>=6&&r.span>=13&&r.obs!=null){
-    var cap=0.01*r.trend/7;
-    r.slope=Math.max(-cap,Math.min(cap,r.obs));
-    r.capped=Math.abs(r.obs)>cap+1e-9;r.capLb=cap*7;
-  }
-  r.startW=S.goalStartW||pts[0].w;
-  if(r.hasGoal){
-    var gx=dn(S.goalDate),tx=dn(today());
-    r.daysLeft=gx-tx;r.dir=S.goalW<r.startW?-1:1;
-    r.reached=r.dir<0?r.trend<=S.goalW:r.trend>=S.goalW;
-    r.toGoalLb=S.goalW-r.trend;
-    var span=r.startW-S.goalW;
-    r.pct=Math.abs(span)>0.05?Math.max(0,Math.min(100,(r.startW-r.trend)/span*100)):100;
-    r.needWeek=(gx-r.last.x)>0?(S.goalW-r.trend)/((gx-r.last.x)/7):null;
-    if(r.slope!=null){
-      r.projTarget=r.trend+r.slope*(gx-r.last.x);
-      r.onPace=r.dir<0?r.projTarget<=S.goalW:r.projTarget>=S.goalW;
-      if(!r.reached&&r.slope*r.dir>0){r.hitX=r.last.x+Math.ceil((S.goalW-r.trend)/r.slope)}
-    }
+  r.ema=emaSeries(pts,0.15);r.last=pts[pts.length-1];r.trend=r.ema[r.ema.length-1].t;
+  var win=pts.filter(function(p){return p.x>=tx-S.trendDays+1&&p.x<=tx});
+  r.n=win.length;r.span=win.length?win[win.length-1].x-win[0].x:0;r.stale=tx-r.last.x>7;
+  if(win.length>=3&&r.span>=4)r.obs=regress(win);
+  // Forecast only with explicit opt-in, recent readings, adequate observation span and no abrupt changes.
+  if(S.showProjection&&r.hasDate&&!r.stale&&dn(S.goalDate)-tx<=90&&win.length>=6&&r.span>=13&&r.obs!=null&&win.every(function(p){return !weightFlags(p.d).length})){
+    r.slope=r.obs;r.projTarget=r.trend+r.slope*(dn(S.goalDate)-r.last.x);
+    if(!finitePositive(r.projTarget)||r.projTarget<50||r.projTarget>700){r.slope=null;r.projTarget=null}
   }
   return r;
 }
 function projAt(gp,x){return gp.trend+gp.slope*(x-gp.last.x)}
 function signedW(lb,dec){var v=wDisp(lb);return (v>0?'+':'')+v.toFixed(dec==null?1:dec)}
 function goalCardHtml(){
-  var gp=goalProj(),u=S.units,h='<div class="sec-head" style="margin:0 0 8px"><div class="eyebrow">WEIGHT GOAL</div><button class="btn sm" data-a="goaledit">'+(gp.hasGoal?'Edit goal':'Set goal')+'</button></div>';
-  if(!gp.hasGoal){
-    return h+'<div class="mut sm">Set a goal weight and a target date to see your trend, the date you are on pace to reach it, and your projected weight on the target date.</div>';
-  }
-  h+='<div class="goalline"><b>'+wFmt(S.goalW)+' '+u+'</b> by <b>'+esc(dnLabelY(dn(S.goalDate)))+'</b><span class="mut sm"> · '+(gp.daysLeft>0?gp.daysLeft+' days left':gp.daysLeft===0?'target date is today':'target date passed')+'</span></div>';
-  if(gp.none){return h+'<div class="empty" style="margin-top:8px">Log a weigh-in to start tracking toward this goal.</div>'}
-  h+='<div class="track" style="margin-top:10px;height:9px"><div class="fill" style="width:'+gp.pct+'%;background:linear-gradient(90deg,var(--blue),var(--teal))"></div></div><div class="mut sm" style="display:flex;justify-content:space-between;margin-top:5px"><span>Start '+wFmt(gp.startW)+'</span><span>'+r0(gp.pct)+'% there</span><span>Goal '+wFmt(S.goalW)+'</span></div>';
-  var rate=gp.obs==null?null:gp.obs*7;
-  h+='<div class="tiles2">'+
-    '<div class="tile"><div class="tl">TREND WEIGHT</div><b>'+wFmt(gp.trend)+'<small> '+u+'</small></b><div class="ts">'+(gp.reached?'Goal reached':signedW(gp.toGoalLb)+' '+u+' to go')+'</div></div>'+
-    '<div class="tile"><div class="tl">RATE (LAST '+Math.min(S.trendDays,Math.max(gp.span+1,1))+' DAYS)</div><b class="'+(rate==null?'':(rate*gp.dir>0?'neg':'pos'))+'">'+(rate==null?'–':signedW(rate,2))+'<small> '+u+'/wk</small></b><div class="ts">'+(rate==null?'Need 3+ weigh-ins over 5+ days':gp.n+' weigh-ins'+(gp.slope==null?', too early to project':gp.capped?', projection capped':''))+'</div></div>'+
-    '<div class="tile"><div class="tl">PROJECTED ON TARGET DATE</div><b>'+(gp.projTarget==null?'–':wFmt(gp.projTarget))+'<small> '+u+'</small></b><div class="ts">'+(gp.projTarget==null?'':gp.onPace?'Meets goal by '+Math.abs(wDisp(gp.projTarget)-wDisp(S.goalW)).toFixed(1)+' '+u:'Misses goal by '+Math.abs(wDisp(gp.projTarget)-wDisp(S.goalW)).toFixed(1)+' '+u)+'</div></div>'+
-    '<div class="tile"><div class="tl">PROJECTED GOAL DATE</div><b style="font-size:17px">'+(gp.reached?'Reached':gp.slope==null?'Too early':gp.hitX==null?'Not on pace':esc(dnLabelY(gp.hitX)))+'</b><div class="ts">'+(gp.hitX!=null?(gp.hitX<=dn(S.goalDate)?Math.round(dn(S.goalDate)-gp.hitX)+' days ahead of target':Math.round(gp.hitX-dn(S.goalDate))+' days after target'):gp.reached||gp.slope==null?'':'Current trend is not heading to the goal')+'</div></div></div>';
-  var msg='';
-  if(gp.reached)msg='<span class="neg">Your trend weight has reached your goal.</span>';
-  else if(gp.slope==null)msg='<span class="pos">Too early to project.</span> You have '+gp.n+' weigh-in'+(gp.n===1?'':'s')+' over '+gp.days+' day'+(gp.days===1?'':'s')+'. Projections start after 14 days and at least 6 weigh-ins. The first weeks of a low-carb diet are mostly water, so the early rate is much faster than what you can sustain, and projecting it would overstate your results.';
-  else if(gp.onPace)msg='<span class="neg">On pace.</span> At '+(gp.capped?'the capped':'your current')+' rate you finish at about '+wFmt(gp.projTarget)+' '+u+' on the target date.';
-  else if(gp.needWeek!=null)msg='<span class="pos">Behind pace.</span> You need about '+signedW(gp.needWeek,2)+' '+u+'/wk from here to hit the target date; you are projected at '+signedW(gp.slope*7,2)+' '+u+'/wk.';
-  h+='<div class="note" style="margin:2px 0 4px;color:var(--tx)">'+msg+'</div>';
-  if(gp.slope!=null)h+='<div class="note" style="margin:0 0 4px">'+(gp.capped?'Your recent rate ('+signedW(gp.obs*7,1)+' '+u+'/wk) is faster than is usually sustainable, so the projection uses '+signedW(Math.sign(gp.obs)*gp.capLb,1)+' '+u+'/wk (1% of body weight per week). ':'')+'Weight loss normally slows over time, so treat the projection as a best case, not a forecast.</div>';
-  if(gp.slope!=null){
-    var rows='',tx=dn(today());
-    for(var i=1;i<=7;i++){var x=tx+i;rows+='<tr><td>'+esc(dnLabel(x))+'</td><td>'+wFmt(projAt(gp,x))+' '+u+'</td></tr>'}
-    h+='<div class="eyebrow" style="margin:10px 0 2px">DAILY PROJECTION, NEXT 7 DAYS</div><div class="wk"><table>'+rows+'</table></div>';
-  }
+  var gp=goalProj(),u=S.units,h='<div class="sec-head" style="margin:0 0 8px"><div class="eyebrow">WEIGHT TREND</div><button class="btn sm" data-a="goaledit">'+(gp.hasGoal?'Edit reference':'Set optional reference')+'</button></div>';
+  if(gp.hasGoal)h+='<div class="note">Reference: '+wFmt(S.goalW)+' '+u+(gp.hasDate?' · '+esc(dnLabelY(dn(S.goalDate))):' · No active deadline')+'</div>';
+  if(gp.none)return h+'<div class="empty">Log a weigh-in to view your trend.</div>';
+  h+='<div class="tiles2"><div class="tile"><div class="tl">LATEST MEASUREMENT</div><b>'+wFmt(gp.last.w)+'<small> '+u+'</small></b><div class="ts">'+esc(gp.last.d)+'</div></div><div class="tile"><div class="tl">SMOOTHED TREND</div><b>'+wFmt(gp.trend)+'<small> '+u+'</small></b><div class="ts">Observed readings only</div></div></div>';
+  if(gp.stale)h+='<div class="note">Last weigh-in is more than seven days old. No forecast is shown.</div>';
+  if(gp.slope!=null)h+='<div class="note">Optional mathematical projection on '+esc(S.goalDate)+': '+wFmt(gp.projTarget)+' '+u+'. Extrapolation only; not a target or predicted outcome.</div>';
+  else if(S.showProjection)h+='<div class="note">Forecast unavailable: needs a future date within 90 days, six recent measurements spanning at least 14 days, a measurement in the past week, and no flagged weight jumps.</div>';
   h+='<div class="chiprow" style="align-items:center"><span class="mut sm">Trend window</span>'+[14,28,60].map(function(n){return '<button class="pill'+(S.trendDays===n?' on':'')+'" data-a="twin" data-n="'+n+'">'+n+' days</button>'}).join('')+'</div>';
   return h;
 }
 function weightChartHtml(){
   var gp=goalProj(),pts=gp.pts,u=S.units;
-  var rangeChips='<div class="chiprow" style="margin:0 0 4px">'+[['30','30D'],['90','90D'],['all','All']].concat(gp.hasGoal?[['goal','To goal']]:[]).map(function(x){return '<button class="pill'+(ui.wr===x[0]?' on':'')+'" data-a="wrange" data-r="'+x[0]+'">'+x[1]+'</button>'}).join('')+'</div>';
+  var rangeChips='<div class="chiprow" style="margin:0 0 4px">'+[['30','30D'],['90','90D'],['all','All']].concat(gp.hasDate?[['goal','To reference']]:[]).map(function(x){return '<button class="pill'+(ui.wr===x[0]?' on':'')+'" data-a="wrange" data-r="'+x[0]+'">'+x[1]+'</button>'}).join('')+'</div>';
   if(!pts.length)return rangeChips+'<div class="empty">Log your weight to see the chart.</div>';
   var tx=dn(today()),x0,x1,r=ui.wr;
-  if(r==='goal'&&gp.hasGoal){x1=Math.max(dn(S.goalDate),tx+7);x0=Math.min(Math.max(pts[0].x,tx-90),tx-14)}
+  if(r==='goal'&&gp.hasDate){x1=Math.max(dn(S.goalDate),tx+7);x0=Math.min(Math.max(pts[0].x,tx-90),tx-14)}
   else if(r==='90'){x0=tx-90;x1=tx+7}
   else if(r==='all'){x0=Math.min(pts[0].x,tx-14);x1=tx+7}
   else{x0=tx-30;x1=tx+7}
@@ -1193,12 +1206,12 @@ function weightChartHtml(){
     var pEnd=projAt(gp,x1);
     series.push({pts:[[gp.last.x,dv(gp.trend)],[x1,dv(pEnd)]],color:'#fbae3c',line:true,width:2,dash:'6 4'});
     ys.push(dv(pEnd));
-    if(gp.hasGoal&&dn(S.goalDate)===x1)marks.push({x:x1,y:dv(pEnd),color:'#fbae3c',label:wFmt(pEnd)+' '+u});
+    if(gp.hasDate&&dn(S.goalDate)===x1)marks.push({x:x1,y:dv(pEnd),color:'#fbae3c',label:wFmt(pEnd)+' '+u});
   }
   if(gp.hasGoal){
     hl.push({y:dv(S.goalW),color:'#2ee6b6'});ys.push(dv(S.goalW));
-    vl.push({x:dn(S.goalDate),color:'#2ee6b6'});
-    if(gp.hitX!=null&&gp.hitX>=x0&&gp.hitX<=x1)marks.push({x:gp.hitX,y:dv(S.goalW),color:'#2ee6b6',label:dnLabel(gp.hitX)});
+    if(gp.hasDate)vl.push({x:dn(S.goalDate),color:'#2ee6b6'});
+    
   }
   if(!ys.length)return rangeChips+'<div class="empty">No weigh-ins in this range.</div>';
   var lo=Math.min.apply(null,ys),hi=Math.max.apply(null,ys),pad2=(hi-lo)*0.1||1,nt=niceTicks(lo-pad2,hi+pad2,4);
@@ -1237,26 +1250,25 @@ function metricsChartsHtml(){
 /* ---------- weekly summary ---------- */
 function weekData(start){
   var days=[],i;for(i=0;i<7;i++)days.push(addDays(start,i));
-  var end=days[6],logged=days.filter(function(d){return dayTotals(d).k>=MIN_KCAL});
-  var tot=sum(logged.map(function(d){return dayTotals(d)})),n=logged.length;
-  var under=logged.filter(function(d){return dayTotals(d).nc<=S.goals.nc+1e-9}).length;
+  var end=days[6],logged=days.filter(function(d){return dayEntries(d).length>0&&d<=today()}),complete=logged.filter(function(d){return !!S.completeDays[d]&&!dayEntries(d).some(function(e){return foodFlags(e).length})});
+  var tot=sum(complete.map(function(d){return dayTotals(d)})),n=logged.length,c=complete.length;
   var wd=days.filter(function(d){return vit(d).w!=null}).map(function(d){return {d:d,w:vit(d).w}});
   var pw=weightsIn(addDays(start,-7),addDays(start,-1));
   var kr=[],gr=[];days.forEach(function(d){vit(d).k.forEach(function(r){kr.push(r.v)});vit(d).g.forEach(function(r){gr.push(r.v)})});
   var fs=S.fasts.filter(function(f){var d=dstr(new Date(f.end));return d>=start&&d<=end});
   var wat=days.map(waterTotal).filter(function(x){return x>0});
   var ms=S.metrics.map(function(m){var vals=[];days.forEach(function(d){rdgs(d,'m:'+m.id).forEach(function(r){vals.push(r.v)})});return {m:m,avg:avgOf(vals),n:vals.length}}).filter(function(x){return x.n});
-  return {start:start,end:end,n:n,under:under,avg:n?{k:tot.k/n,nc:tot.nc/n,p:tot.p/n,f:tot.f/n,fi:tot.fi/n}:null,
+  return {start:start,end:end,n:n,c:c,avg:c?{k:tot.k/c,nc:tot.nc/c,p:tot.p/c,f:tot.f/c,fi:tot.fi/c}:null,
     wFirst:wd.length?wd[0].w:null,wLast:wd.length?wd[wd.length-1].w:null,wCount:wd.length,wAvg:avgOf(wd.map(function(x){return x.w})),wPrev:avgOf(pw),
-    kAvg:avgOf(kr),kN:kr.length,gAvg:avgOf(gr),gN:gr.length,fN:fs.length,fAvg:fs.length?fs.reduce(function(a,f){return a+f.end-f.start},0)/fs.length:null,fHit:fs.filter(function(f){return f.end-f.start>=S.fastGoal*3600000}).length,
-    water:avgOf(wat),ms:ms};
+    kAvg:avgOf(kr),kN:kr.length,gAvg:avgOf(gr),gN:gr.length,fN:fs.length,fAvg:fs.length?fs.reduce(function(a,f){return a+f.end-f.start},0)/fs.length:null,
+    water:avgOf(wat),waterN:wat.length,ms:ms,notes:S.weeklyNotes[start]||{}};
 }
 function weekText(w){
   var L=['MacroPulse weekly summary: '+rangeLabel(w)];
-  L.push('Days logged: '+w.n+' of 7 (days with '+MIN_KCAL+'+ kcal)');
+  L.push('Days with any food entries: '+w.n+' of 7');L.push('Complete, unflagged food logs: '+w.c+' of 7; nutrition averages use these days only. Missing days are not zero intake.');
   if(w.avg){
     L.push('Avg calories: '+r0(w.avg.k).toLocaleString());
-    L.push('Avg net carbs: '+fmt(w.avg.nc)+'g (goal '+fmt(S.goals.nc)+'g), '+w.under+' of '+w.n+' days at or under goal');
+    L.push('Avg logged net carbs: '+fmt(w.avg.nc)+'g');
     L.push('Avg protein: '+r0(w.avg.p)+'g');
     L.push('Avg fat: '+r0(w.avg.f)+'g');
     L.push('Avg fiber: '+fmt(w.avg.fi)+'g');
@@ -1270,20 +1282,19 @@ function weekText(w){
   if(w.kN)L.push('Avg ketones: '+w.kAvg.toFixed(1)+' mmol/L ('+w.kN+' reading'+(w.kN>1?'s':'')+')');
   if(w.gN)L.push('Avg glucose: '+r0(w.gAvg)+' mg/dL ('+w.gN+' reading'+(w.gN>1?'s':'')+')');
   w.ms.forEach(function(x){L.push('Avg '+x.m.name.toLowerCase()+': '+x.avg.toFixed(x.m.dec==null?1:x.m.dec)+(x.m.unit?' '+x.m.unit:'')+' ('+x.n+' reading'+(x.n>1?'s':'')+')')});
-  if(w.fN)L.push('Fasts: '+w.fN+', average '+fmtDur(w.fAvg)+', '+w.fHit+' reached '+fmt(S.fastGoal)+'h');
-  if(w.water!=null)L.push('Avg water: '+r0(w.water).toLocaleString()+' ml');
-  var gp=goalProj();
-  if(gp.hasGoal&&!gp.none&&gp.slope!=null)L.push('Goal: '+wFmt(S.goalW)+' '+u+' by '+dnLabelY(dn(S.goalDate))+'; trend '+wFmt(gp.trend)+' '+u+' at '+signedW(gp.slope*7,2)+' '+u+'/wk; projected '+wFmt(gp.projTarget)+' '+u+' on the target date');
+  if(S.fastEnabled&&w.fN)L.push('Optional fasting records: '+w.fN+', average '+fmtDur(w.fAvg));
+  if(w.water!=null)L.push('Average recorded water: '+r0(w.water).toLocaleString()+' ml ('+w.waterN+' days with entries; may be incomplete)');
+  CHECKIN_FIELDS.forEach(function(f){if(w.notes[f.key])L.push(f.label+': '+w.notes[f.key])});
   return L.join('\n');
 }
 function weeklyHtml(){
   var w=weekData(ui.wk),isCur=ui.wk===monday(today()),u=S.units;
   var rows=[];
   function row(a,b,sub){rows.push('<tr><td>'+a+(sub?'<small>'+sub+'</small>':'')+'</td><td>'+b+'</td></tr>')}
-  row('Days logged',w.n+' of 7','Days with '+MIN_KCAL+'+ kcal; averages use these days');
+  row('Days with entries',w.n+' of 7','Any food entry counts');row('Complete unflagged logs',w.c+' of 7','Nutrition averages use these days only; missing days are unknown');
   if(w.avg){
     row('Avg calories',r0(w.avg.k).toLocaleString());
-    row('Avg net carbs',fmt(w.avg.nc)+'g',w.under+' of '+w.n+' days at or under '+fmt(S.goals.nc)+'g');
+    row('Avg logged net carbs',fmt(w.avg.nc)+'g');
     row('Avg protein',r0(w.avg.p)+'g');row('Avg fat',r0(w.avg.f)+'g');row('Avg fiber',fmt(w.avg.fi)+'g');
   }
   if(w.wCount){
@@ -1293,13 +1304,23 @@ function weeklyHtml(){
   if(w.kN)row('Avg ketones',w.kAvg.toFixed(1)+' mmol/L',w.kN+' reading'+(w.kN>1?'s':''));
   if(w.gN)row('Avg glucose',r0(w.gAvg)+' mg/dL',w.gN+' reading'+(w.gN>1?'s':''));
   w.ms.forEach(function(x){row('Avg '+esc(x.m.name.toLowerCase()),x.avg.toFixed(x.m.dec==null?1:x.m.dec)+(x.m.unit?' '+esc(x.m.unit):''),x.n+' reading'+(x.n>1?'s':''))});
-  if(w.fN)row('Fasts',w.fN,'Avg '+fmtDur(w.fAvg)+' · '+w.fHit+' reached '+fmt(S.fastGoal)+'h');
-  if(w.water!=null)row('Avg water',r0(w.water).toLocaleString()+' ml');
+  if(S.fastEnabled&&w.fN)row('Fasting records',w.fN,'Avg '+fmtDur(w.fAvg));
+  if(w.water!=null)row('Avg recorded water',r0(w.water).toLocaleString()+' ml',w.waterN+' days with entries; may be incomplete');
   return '<div class="sec-head" style="margin:0"><div class="eyebrow">WEEKLY SUMMARY</div><div style="display:flex;align-items:center;gap:6px"><button class="iconbtn" style="width:32px;height:32px" data-a="wkprev" aria-label="Previous week"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8eef5" stroke-width="2.4" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg></button><b style="font-size:13px;min-width:112px;text-align:center">'+esc(rangeLabel(w))+'</b><button class="iconbtn" style="width:32px;height:32px;'+(isCur?'opacity:.35':'')+'" data-a="wknext" aria-label="Next week"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#e8eef5" stroke-width="2.4" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg></button></div></div>'+
     '<div class="wk"><table>'+rows.join('')+'</table></div>'+
-    '<div class="btnrow"><button class="btn" data-a="wkcopy">Copy summary</button>'+(navigator.share?'<button class="btn primary" data-a="wkshare">Share</button>':'')+'</div>';
+    '<div class="note">Sunday check-in: what worked and what is one manageable change?</div><button class="btn sm" style="width:100%" data-a="wknotes">'+(Object.keys(w.notes).length?'Edit weekly check-in':'Add weekly check-in')+'</button><div class="btnrow"><button class="btn" data-a="wkcopy">Copy summary</button>'+(navigator.share?'<button class="btn primary" data-a="wkshare">Share</button>':'')+'</div>';
 }
 
+var CHECKIN_FIELDS=[
+ {key:'movement',label:'Movement and how it felt'}, {key:'food',label:'Meal logging and hydration'},
+ {key:'sleep',label:'Sleep, energy and caffeine'}, {key:'health',label:'Readings or medical follow-up'},
+ {key:'win',label:'What went well?'},{key:'barrier',label:'What got in the way?'},{key:'next',label:'One manageable change next week'}
+];
+function openWeekNotes(){
+ var wk=ui.wk||monday(today()),notes=S.weeklyNotes[wk]||{};
+ var el=sheet('<div class="sh-h"><div class="eyebrow">SUNDAY CHECK-IN · '+esc(rangeLabel(weekData(wk)))+'</div><button class="x" data-a="close">✕</button></div>'+CHECKIN_FIELDS.map(function(f){return '<div class="field"><label for="wn-'+f.key+'">'+esc(f.label)+'</label><textarea class="inp" id="wn-'+f.key+'" rows="2" maxlength="1000" style="height:auto">'+esc(notes[f.key]||'')+'</textarea></div>'}).join('')+'<button class="btn primary" id="wn-save">Save check-in</button>');
+ $('#wn-save',el).addEventListener('click',function(){var out={};CHECKIN_FIELDS.forEach(function(f){var v=$('#wn-'+f.key,el).value.trim();if(v)out[f.key]=v});S.weeklyNotes[wk]=out;save();closeSheet();render();toast('Check-in saved')});
+}
 /* ---------- Health tab ---------- */
 function otherInputs(){
   return S.metrics.map(function(m){
@@ -1318,32 +1339,34 @@ function renderHealth(){
     '<div class="hrow" style="margin-top:12px"><div class="field"><label for="hv-g">Glucose (mg/dL)</label><input class="inp" id="hv-g" inputmode="decimal" placeholder="e.g. 112"></div><button class="btn primary" data-a="vadd" data-t="g">Add</button></div>'+readingChips('g')+
     otherInputs()+
     '<button class="btn sm" style="width:100%;margin-top:14px" data-a="metricadd">+ Track another measurement</button></div>';
+  if(weightFlags(d).length)h+='<div class="card warn">'+esc(weightFlags(d).join(' · '))+'</div>';
+  h+=reviewHtml();
   h+='<div class="card" id="goal-card">'+goalCardHtml()+'</div>';
-  h+='<div class="card"><div class="eyebrow" style="margin-bottom:4px">WEIGHT TREND AND PROJECTION</div><div id="w-chart">'+weightChartHtml()+'</div></div>';
+  h+='<div class="card"><div class="eyebrow" style="margin-bottom:4px">WEIGHT HISTORY</div><div id="w-chart">'+weightChartHtml()+'</div></div>';
   h+='<div id="m-charts">'+metricsChartsHtml()+'</div>';
-  h+='<div class="card" id="fast-full">'+fastFullHtml()+'</div>';
+  if(S.fastEnabled||S.fast)h+='<div class="card" id="fast-full">'+fastFullHtml()+'</div>';
   h+='<div class="card" id="wk-card">'+weeklyHtml()+'</div>';
-  h+='<div class="note" style="margin:4px 2px 12px">Net-carb streak: a day counts when you log at least '+MIN_KCAL+' kcal and stay at or under your net carb goal. Projections extend your recent trend and are estimates, not medical advice.</div>';
+  h+='<div class="note" style="margin:4px 2px 12px">Logging is optional and neutral. The app records information; it does not prescribe nutrition, exercise or medical care.</div>';
   return h;
 }
 
 /* ---------- goal and metric sheets ---------- */
 function openGoalSheet(){
-  var u=S.units,gp=goalProj(),def=new Date();def.setDate(def.getDate()+90);
-  var el=sheet('<div class="sh-h"><div class="eyebrow">WEIGHT GOAL</div><button class="x" data-a="close">✕</button></div>'+
-    '<div class="field"><label for="gl-w">Goal weight ('+u+')</label><input class="inp" id="gl-w" inputmode="decimal" value="'+(S.goalW?wFmt(S.goalW):'')+'" placeholder="e.g. 195"></div>'+
-    '<div class="field"><label for="gl-d">Target date</label><input class="inp" id="gl-d" type="date" value="'+(S.goalDate||dstr(def))+'" min="'+today()+'"></div>'+
-    '<div class="field"><label for="gl-s">Starting weight ('+u+', optional)</label><input class="inp" id="gl-s" inputmode="decimal" value="'+(S.goalStartW?wFmt(S.goalStartW):'')+'" placeholder="'+(gp.pts&&gp.pts.length?wFmt(gp.pts[0].w)+' (your first logged weight)':'defaults to your first logged weight')+'"></div>'+
-    '<div class="btnrow">'+(S.goalW?'<button class="btn danger" id="gl-clr">Remove goal</button>':'')+'<button class="btn primary" id="gl-ok">Save goal</button></div>');
+  var u=S.units,el=sheet('<div class="sh-h"><div class="eyebrow">OPTIONAL WEIGHT REFERENCE</div><button class="x" data-a="close">✕</button></div>'+
+    '<div class="field"><label><input type="checkbox" id="gl-show" '+(S.showWeightGoal?'checked':'')+'> Display a personal reference</label></div>'+
+    '<div class="field"><label for="gl-w">Reference weight ('+u+', optional)</label><input class="inp" id="gl-w" inputmode="decimal" value="'+(S.goalW?wFmt(S.goalW):'')+'"></div>'+
+    '<div class="field"><label for="gl-d">Reference date (optional)</label><input class="inp" id="gl-d" type="date" value="'+esc(S.goalDate||'')+'"></div>'+
+    '<div class="field"><label><input type="checkbox" id="gl-proj" '+(S.showProjection?'checked':'')+'> Show mathematical extrapolation if recent data is sufficient</label></div>'+
+    '<div class="note">No deadline or forecast is required. The existing weight history is retained.</div>'+
+    '<div class="btnrow"><button class="btn" id="gl-date-clear">Clear date</button><button class="btn primary" id="gl-ok">Save</button></div>');
+  $('#gl-date-clear',el).addEventListener('click',function(){$('#gl-d',el).value='';$('#gl-proj',el).checked=false});
   $('#gl-ok',el).addEventListener('click',function(){
-    var gw=wFrom(num($('#gl-w',el).value)),gd=$('#gl-d',el).value,sw=num($('#gl-s',el).value);
-    if(gw<50||gw>700){toast('Enter a goal weight');return}
-    if(!gd||gd<=today()){toast('Pick a target date in the future');return}
-    S.goalW=Math.round(gw*100)/100;S.goalDate=gd;S.goalStartW=sw>0?Math.round(wFrom(sw)*100)/100:null;
-    save();closeSheet();render();toast('Goal saved');
+    var raw=$('#gl-w',el).value.trim(),gw=raw?wFrom(Number(raw)):null,gd=$('#gl-d',el).value,show=$('#gl-show',el).checked;
+    if(raw&&(!Number.isFinite(gw)||gw<50||gw>700)){toast('Check your reference weight');return}
+    if(show&&!gw){toast('Enter a weight or turn off the reference');return}
+    S.goalW=raw?Math.round(gw*100)/100:null;S.goalDate=gd||null;S.showWeightGoal=show;S.showProjection=show&&!!gd&&$('#gl-proj',el).checked;
+    save();closeSheet();render();toast('Reference saved');
   });
-  var c=$('#gl-clr',el);
-  if(c)c.addEventListener('click',function(){S.goalW=null;S.goalDate=null;S.goalStartW=null;save();closeSheet();render();toast('Goal removed')});
 }
 function openMetricSheet(){
   var have=S.metrics.map(function(m){return m.name.toLowerCase()});
@@ -1949,49 +1972,62 @@ function showImportReview(results,warn){
 }
 
 /* ---------- settings ---------- */
+function downloadBackup(raw,name){
+  var blob=new Blob([raw],{type:'application/json'}),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1500);
+}
+function storedRaw(key){try{return localStorage.getItem(key)}catch(e){return null}}
 function openSettings(){
-  var g=S.goals;
-  var el=sheet('<div class="sh-h"><div class="eyebrow">DAILY TARGETS &amp; DATA</div><button class="x" data-a="close">✕</button></div>'+
-   '<div class="grid2"><div class="field"><label>Calories (kcal)</label><input class="inp" id="g-k" inputmode="numeric" value="'+g.k+'"></div><div class="field"><label>Net carbs (g)</label><input class="inp" id="g-nc" inputmode="numeric" value="'+g.nc+'"></div><div class="field"><label>Protein (g)</label><input class="inp" id="g-p" inputmode="numeric" value="'+g.p+'"></div><div class="field"><label>Fat (g)</label><input class="inp" id="g-f" inputmode="numeric" value="'+g.f+'"></div><div class="field"><label>Fiber (g)</label><input class="inp" id="g-fi" inputmode="numeric" value="'+g.fi+'"></div><div class="field"><label>Water (ml)</label><input class="inp" id="g-w" inputmode="numeric" value="'+g.w+'"></div></div>'+
-   '<div class="field"><label>Water bottle size (ml)</label><input class="inp" id="g-b" inputmode="numeric" value="'+S.bottle+'"></div>'+
-   '<div class="grid2"><div class="field"><label>Fasting goal (hours)</label><input class="inp" id="g-fg" inputmode="decimal" value="'+S.fastGoal+'"></div><div class="field"><label>Weight unit</label><select class="inp" id="g-u"><option value="lb"'+(S.units==='lb'?' selected':'')+'>lb</option><option value="kg"'+(S.units==='kg'?' selected':'')+'>kg</option></select></div></div>'+
-   '<button class="btn primary" style="width:100%" id="g-save">Save Targets</button><div class="sep"></div>'+
-   '<div class="eyebrow" style="margin-bottom:8px">BACKUP</div><div class="note" style="margin-bottom:10px">Your data lives only on this device. Export a backup now and then, and use Import to move it to another phone.</div>'+
-   '<div class="btnrow" style="margin-top:0"><button class="btn" id="g-exp">Export Backup</button><button class="btn" id="g-imp">Import Backup</button></div><input type="file" id="g-file" accept="application/json,.json" style="display:none">'+
-   '<div class="sep"></div><div class="eyebrow" style="margin-bottom:8px">INSTALL ON YOUR PHONE</div><div class="note">iPhone: open in Safari, tap Share, then Add to Home Screen.<br>Android: open in Chrome, tap the menu, then Install app (or Add to Home screen).<br>Open it from the home-screen icon every time so your data stays in one place.</div>'+
-   '<div class="sep"></div><div class="note">Built-in foods are approximate values for the stated serving. Check labels and use the Custom tab for anything you want exact. Barcode lookups use Open Food Facts (openfoodfacts.org), a crowd-sourced database, so verify the numbers against the package.</div>'+
+  var g=S.goals,el=sheet('<div class="sh-h"><div class="eyebrow">SETTINGS &amp; DATA · 2027 UPDATE</div><button class="x" data-a="close">✕</button></div>'+
+   '<div class="note">Diary mode is the default. Previously saved references are preserved, but hidden until enabled. Leave individual reference fields blank to omit them.</div>'+
+   '<div class="field"><label><input type="checkbox" id="g-show" '+(S.showTargets?'checked':'')+'> Display nutrition and hydration references</label></div>'+
+   '<div class="grid2">'+[['k','Calories (kcal)'],['nc','Net carbs (g)'],['p','Protein (g)'],['f','Fat (g)'],['fi','Fiber (g)'],['w','Water (ml)']].map(function(x){return '<div class="field"><label>'+x[1]+'</label><input class="inp" id="g-'+x[0]+'" inputmode="decimal" value="'+esc(g[x[0]]==null?'':g[x[0]])+'"></div>'}).join('')+'</div>'+
+   '<div class="field"><label>Water bottle size (ml)</label><input class="inp" id="g-b" inputmode="numeric" value="'+esc(S.bottle)+'"></div>'+
+   '<div class="field"><label><input type="checkbox" id="g-fe" '+(S.fastEnabled?'checked':'')+'> Enable optional fasting log</label></div>'+
+   '<div class="grid2"><div class="field"><label>Personal fasting reference (hours, optional)</label><input class="inp" id="g-fg" inputmode="decimal" value="'+esc(S.fastGoal==null?'':S.fastGoal)+'"></div><div class="field"><label>Weight unit</label><select class="inp" id="g-u"><option value="lb"'+(S.units==='lb'?' selected':'')+'>lb</option><option value="kg"'+(S.units==='kg'?' selected':'')+'>kg</option></select></div></div>'+
+   '<button class="btn primary" style="width:100%" id="g-save">Save Settings</button><div class="sep"></div>'+
+   '<div class="eyebrow">BACKUP</div><div class="note">Your data stays on this device. Export regularly. Before a restore or erase, the app saves a local recovery copy when storage permits. Keep an external backup too.</div>'+
+   (storageProblem?'<div class="warn">Existing stored data could not be read. New saves are blocked to prevent overwriting it. Export the original and restore a valid backup.</div>':'')+
+   '<div class="btnrow"><button class="btn" id="g-exp">Export Backup</button><button class="btn" id="g-imp">Import Backup</button></div>'+
+   (storedRaw(RECOVERY)?'<button class="btn sm" style="margin-top:8px;width:100%" id="g-rec">Export local recovery copy</button>':'')+
+   '<input type="file" id="g-file" accept="application/json,.json" style="display:none">'+
+   '<div class="sep"></div><div class="note">iPhone: open from the same home-screen icon. Android: open from the same installed app. Do not clear website data or uninstall to refresh.</div>'+
+   '<div class="sep"></div><div class="note">Food and barcode results are approximate. Verify label values, serving size and units; flags never alter your records.</div>'+
    '<button class="btn danger" style="width:100%;margin-top:14px" id="g-reset">Erase All Data</button>');
   $('#g-save',el).addEventListener('click',function(){
-    var v=function(id){return num($('#'+id,el).value)};
-    if(v('g-k')<=0){toast('Calories must be above zero');return}
-    S.goals={k:v('g-k'),nc:v('g-nc'),p:v('g-p'),f:v('g-f'),fi:v('g-fi'),w:v('g-w')||3000};
-    S.bottle=v('g-b')>0?v('g-b'):750;
-    S.fastGoal=v('g-fg')>0?Math.min(72,v('g-fg')):16;S.units=$('#g-u',el).value==='kg'?'kg':'lb';
-    save();closeSheet();render();toast('Targets saved');
+    if(storageProblem){toast('Restore stored data first');return}
+    var keys=['k','nc','p','f','fi','w'],out={},bad=false;
+    keys.forEach(function(k){var v=$('#g-'+k,el).value.trim();out[k]=v===''?null:Number(v);if(v!==''&&(!Number.isFinite(out[k])||out[k]<0))bad=true});
+    var bottle=Number($('#g-b',el).value),fr=$('#g-fg',el).value.trim(),fg=fr===''?null:Number(fr);
+    if(bad||!finitePositive(bottle)||(fg!=null&&(!finitePositive(fg)||fg>72))){toast('Check settings values');return}
+    S.goals=out;S.showTargets=$('#g-show',el).checked;S.bottle=bottle;S.fastGoal=fg;S.fastEnabled=$('#g-fe',el).checked;S.units=$('#g-u',el).value==='kg'?'kg':'lb';
+    save();closeSheet();render();toast('Settings saved');
   });
-  $('#g-exp',el).addEventListener('click',function(){
-    var blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'}),a=document.createElement('a');
-    a.href=URL.createObjectURL(blob);a.download='macropulse-backup-'+today()+'.json';document.body.appendChild(a);a.click();
-    setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1500);
-  });
+  $('#g-exp',el).addEventListener('click',function(){downloadBackup(storageProblem?(storedRaw(KEY)||'{}'):JSON.stringify(S,null,2),'macropulse-backup-'+today()+'.json')});
+  var rec=$('#g-rec',el);if(rec)rec.addEventListener('click',function(){var raw=storedRaw(RECOVERY);if(raw)downloadBackup(raw,'macropulse-recovery-'+today()+'.json')});
   $('#g-imp',el).addEventListener('click',function(){$('#g-file',el).click()});
   $('#g-file',el).addEventListener('change',function(ev){
     var f=ev.target.files[0];if(!f)return;
     var rd=new FileReader();
     rd.onload=function(){
       try{
-        var d=JSON.parse(rd.result);
-        if(!d||typeof d!=='object'||typeof d.log!=='object'||!d.goals)throw new Error('bad');
-        if(!confirm('Replace everything on this device with this backup?'))return;
-        S=Object.assign(defaults(),d);S.goals=Object.assign(defaults().goals,d.goals);S.seeded=true;
-        save();closeSheet();render();toast('Backup restored');
-      }catch(e){toast('That file is not a MacroPulse backup')}
-    };
-    rd.readAsText(f);
+        var d=JSON.parse(rd.result);if(!validBackup(d))throw Error('bad backup');
+        if(!confirm('Replace current device records with this backup? Export the current data first.'))return;
+        var previous=storageProblem?storedRaw(KEY):JSON.stringify(S);
+        if(!localRecovery(previous)){toast('Could not create recovery copy. Export first; restore canceled.');return}
+        var next=upgraded(d);
+        try{localStorage.setItem(KEY,JSON.stringify(next))}catch(e){toast('Restore failed; previous data retained');return}
+        S=next;storageProblem=false;memOnly=false;closeSheet();render();toast('Backup restored');
+      }catch(e){toast('Invalid or unsupported MacroPulse backup')}
+    };rd.readAsText(f);
   });
   $('#g-reset',el).addEventListener('click',function(){
-    if(!confirm('Erase all logged food, custom foods, recipes and targets on this device?'))return;
-    S=defaults();S.seeded=true;save();closeSheet();ui.rd=null;ui.cf={};ui.cfEdit=null;ui.cfBc=null;render();toast('All data erased');
+    if(!confirm('Erase all active records and settings on this device? Export the backup first.'))return;
+    if(!localRecovery(storageProblem?storedRaw(KEY):JSON.stringify(S))){toast('Recovery copy failed; erase canceled');return}
+    var next=defaults();next.seeded=true;
+    try{localStorage.setItem(KEY,JSON.stringify(next))}catch(e){toast('Erase failed; previous data retained');return}
+    S=next;storageProblem=false;memOnly=false;closeSheet();ui.rd=null;ui.cf={};ui.cfEdit=null;ui.cfBc=null;render();toast('Active data erased; recovery copy retained');
   });
 }
 function openWaterSheet(){
@@ -2018,6 +2054,10 @@ var A={
   tab:function(el){go(el.dataset.t)},
   close:closeSheet,
   settings:openSettings,
+  daycomplete:function(){if(S.completeDays[ui.date])delete S.completeDays[ui.date];else {if(!dayEntries(ui.date).length){toast('Log food before marking the day complete');return} S.completeDays[ui.date]=true}save();render()},
+  reviewdata:openDataReview,
+  reviewjump:function(el){var id=el.dataset.id;ui.date=el.dataset.d;ui.followToday=false;closeSheet();go(el.dataset.tab);if(id)A.editentry({dataset:{id:id}})},
+  wknotes:openWeekNotes,
   prevday:function(){ui.date=addDays(ui.date,-1);ui.followToday=false;render()},
   nextday:function(){ui.date=addDays(ui.date,1);ui.followToday=false;render()},
   todaybtn:function(){ui.date=today();ui.followToday=true;render()},
@@ -2106,7 +2146,7 @@ var A={
   cfcancel:function(){ui.cf={};ui.cfEdit=null;ui.cfBc=null;render()},
   cfedit:function(el){
     var f=S.custom.filter(function(x){return x.id===el.dataset.id})[0];if(!f)return;
-    ui.cfEdit=f.id;ui.cfBc=f.bc||null;ui.cf={name:f.name,src:f.src||'',srv:f.srv,g:String(f.g),k:String(f.b.k),c:String(f.b.c),fi:String(f.b.fi),po:String(f.b.po),p:String(f.b.p),f:String(f.b.f),_img:f.img};
+    ui.cfEdit=f.id;ui.cfBc=f.bc||null;ui.cf={name:f.name,src:f.src||'',srv:f.srv,g:String(f.g),k:f.b.k==null?'':String(f.b.k),c:f.b.c==null?'':String(f.b.c),fi:f.b.fi==null?'':String(f.b.fi),po:f.b.po==null?'':String(f.b.po),p:f.b.p==null?'':String(f.b.p),f:f.b.f==null?'':String(f.b.f),_img:f.img};
     render();window.scrollTo(0,0);
   },
   cfdel:function(el){
@@ -2149,7 +2189,7 @@ var A={
 };
 document.addEventListener('click',function(e){
   var el=e.target.closest('[data-a]');if(!el)return;
-  var fn=A[el.dataset.a];if(fn){fn(el,e)}
+  var fn=A[el.dataset.a];if(fn){if(storageProblem&&['tab','settings','close','todaybtn','prevday','nextday'].indexOf(el.dataset.a)<0){toast('Restore your saved data in Settings before proceeding');return}fn(el,e)}
 });
 document.addEventListener('input',function(e){
   var t=e.target;
@@ -2187,3 +2227,4 @@ if('serviceWorker' in navigator){window.addEventListener('load',function(){navig
 </script>
 </body>
 </html>
+
